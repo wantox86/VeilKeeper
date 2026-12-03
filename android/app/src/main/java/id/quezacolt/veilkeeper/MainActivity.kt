@@ -16,6 +16,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import id.quezacolt.veilkeeper.data.AuthRepository
@@ -27,9 +28,17 @@ import id.quezacolt.veilkeeper.data.VaultRepository
 import id.quezacolt.veilkeeper.crypto.Argon2idMasterKeyDeriver
 import id.quezacolt.veilkeeper.crypto.VaultCrypto
 import id.quezacolt.veilkeeper.ui.auth.AuthViewModelFactory
+import id.quezacolt.veilkeeper.ui.auth.LockNavAction
 import id.quezacolt.veilkeeper.ui.auth.LoginScreen
+import id.quezacolt.veilkeeper.ui.auth.ROUTE_DEVICES
+import id.quezacolt.veilkeeper.ui.auth.ROUTE_HOME
+import id.quezacolt.veilkeeper.ui.auth.ROUTE_LOGIN
+import id.quezacolt.veilkeeper.ui.auth.ROUTE_REGISTER
+import id.quezacolt.veilkeeper.ui.auth.ROUTE_SETTINGS
+import id.quezacolt.veilkeeper.ui.auth.ROUTE_UNLOCK
 import id.quezacolt.veilkeeper.ui.auth.RegisterScreen
 import id.quezacolt.veilkeeper.ui.auth.UnlockScreen
+import id.quezacolt.veilkeeper.ui.auth.decideLockNavigation
 import id.quezacolt.veilkeeper.ui.category.CategoryScreen
 import id.quezacolt.veilkeeper.ui.home.HomeScreen
 import id.quezacolt.veilkeeper.ui.home.VaultViewModelFactory
@@ -41,12 +50,6 @@ import id.quezacolt.veilkeeper.ui.theme.VeilKeeperTheme
 import id.quezacolt.veilkeeper.ui.vault.AddItemScreen
 import id.quezacolt.veilkeeper.ui.vault.VaultDetailScreen
 
-private const val ROUTE_LOGIN = "login"
-private const val ROUTE_REGISTER = "register"
-private const val ROUTE_UNLOCK = "unlock"
-private const val ROUTE_HOME = "home"
-private const val ROUTE_SETTINGS = "settings"
-private const val ROUTE_DEVICES = "devices"
 private const val ARG_CATEGORY_ID = "categoryId"
 private const val ARG_ITEM_ID = "itemId"
 private const val ROUTE_CATEGORY = "category/{$ARG_CATEGORY_ID}"
@@ -110,11 +113,13 @@ fun VeilKeeperApp(
     // AutoLockManager on background/timeout/screen-off) is the single source
     // of truth for this.
     val lockState by AuthSessionHolder.lockState.collectAsState()
-    LaunchedEffect(lockState) {
-        val current = navController.currentDestination?.route
-        when (lockState) {
-            VaultLockState.LOCKED -> if (current != ROUTE_UNLOCK) navController.navigate(ROUTE_UNLOCK)
-            VaultLockState.UNLOCKED -> if (current == ROUTE_UNLOCK) {
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStackEntry?.destination?.route
+    LaunchedEffect(lockState, currentRoute) {
+        when (decideLockNavigation(lockState, currentRoute)) {
+            LockNavAction.NAVIGATE_UNLOCK ->
+                navController.navigate(ROUTE_UNLOCK) { launchSingleTop = true }
+            LockNavAction.POP_OR_NAVIGATE_HOME -> {
                 // Post-launch fixes batch 2, item #1: popBackStack() alone
                 // (the pre-batch behavior) correctly returns to wherever
                 // Unlock was pushed from (Home, Category, Vault Detail --
@@ -134,9 +139,9 @@ fun VeilKeeperApp(
                     navController.navigate(ROUTE_HOME) { popUpTo(ROUTE_UNLOCK) { inclusive = true } }
                 }
             }
-            VaultLockState.LOGGED_OUT -> if (current != ROUTE_LOGIN && current != ROUTE_REGISTER) {
+            LockNavAction.NAVIGATE_LOGIN ->
                 navController.navigate(ROUTE_LOGIN) { popUpTo(0) { inclusive = true } }
-            }
+            LockNavAction.NONE -> Unit
         }
     }
 
