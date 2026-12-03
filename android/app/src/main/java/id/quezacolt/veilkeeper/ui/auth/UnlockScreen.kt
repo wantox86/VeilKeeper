@@ -2,6 +2,7 @@
 
 package id.quezacolt.veilkeeper.ui.auth
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,6 +60,13 @@ fun UnlockScreen(
     val biometricManager = remember { app.vaultBiometricManager }
     val biometricAvailable = remember { biometricManager.isEnabled() && biometricManager.isAvailable(context) }
     val activity = context as? androidx.fragment.app.FragmentActivity
+
+    // Prevent the system Back button from popping UnlockScreen off the NavHost
+    // back stack and revealing a locked Home/Detail screen underneath. Instead,
+    // move the task to background (standard lock-screen behavior on Android).
+    BackHandler(enabled = true) {
+        activity?.moveTaskToBack(true)
+    }
 
     // Offer biometric immediately when the screen appears -- standard UX for
     // "re-open the app -> immediately see the fingerprint prompt" rather than
