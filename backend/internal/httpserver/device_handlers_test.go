@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -226,5 +227,81 @@ func TestListDevices_NoAuth_ReturnsUnauthorized(t *testing.T) {
 	rec := doJSON(t, authedHandler(fs, vDeps.handleListDevices), http.MethodGet, "/api/v1/devices", nil, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without a bearer token, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// --- revoked device login ----------------------------------------------------
+
+func TestLogin_RevokedDeviceRejected(t *testing.T) {
+	deps, fs := testDeps()
+	email := "revoked-device@example.com"
+	registerTestUser(t, deps, email)
+	authKey := base64.StdEncoding.EncodeToString(rawAuthKey())
+
+	// First login registers device-x.
+	first := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+		Email:            email,
+		AuthKey:          authKey,
+		DeviceIdentifier: "device-x",
+		DeviceName:       "Laptop",
+	}, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("initial login: expected 200, got %d: %s", first.Code, first.Body.String())
+	}
+
+	// Revoke device-x for this user.
+	user, err := fs.GetUserByEmail(context.Background(), email)
+	if err != nil {
+		t.Fatalf("GetUserByEmail: %v", err)
+	}
+	devices, err := fs.ListDevices(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	if len(devices) != 1 || devices[0].DeviceIdentifier != "device-x" {
+		t.Fatalf("expected device-x to exist, got %+v", devices)
+	}
+	if err := fs.RevokeDeviceAndSessions(context.Background(), user.ID, devices[0].ID); err != nil {
+		t.Fatalf("RevokeDeviceAndSessions: %v", err)
+	}
+
+	// Logging in again with the same revoked device_identifier must be rejected.
+	again := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+		Email:            email,
+		AuthKey:          authKey,
+		DeviceIdentifier: "device-x",
+		DeviceName:       "Laptop",
+	}, nil)
+	if again.Code != http.StatusForbidden {
+		t.Fatalf("login with revoked device: expected 403, got %d: %s", again.Code, again.Body.String())
+	}
+	var errResp errorResponse
+	if err := json.NewDecoder(again.Body).Decode(&errResp); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if errResp.Error != "device_revoked" {
+		t.Fatalf("expected device_revoked error code, got %q", errResp.Error)
+	}
+
+	// The revoked device must stay revoked (not silently reactivated).
+	devices, err = fs.ListDevices(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("ListDevices after rejected login: %v", err)
+	}
+	if len(devices) != 1 || devices[0].RevokedAt == nil {
+		t.Fatalf("expected device-x to remain revoked, got %+v", devices)
+	}
+
+	// A different, active device still logs in fine (and can log in repeatedly).
+	for i := 0; i < 2; i++ {
+		other := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+			Email:            email,
+			AuthKey:          authKey,
+			DeviceIdentifier: "device-y",
+			DeviceName:       "Phone",
+		}, nil)
+		if other.Code != http.StatusOK {
+			t.Fatalf("active device login %d: expected 200, got %d: %s", i+1, other.Code, other.Body.String())
+		}
 	}
 }
