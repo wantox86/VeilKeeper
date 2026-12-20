@@ -206,6 +206,15 @@ instrumented test on a device/emulator, not by `testDebugUnitTest`/CI.
 All configuration is via environment variables (see [`.env.example`](./.env.example)). Never
 commit a real `.env` file — secrets belong there and nowhere else.
 
+### CORS
+
+`CORS_ALLOWED_ORIGINS` is an explicit comma-separated allowlist of browser origins. Its
+default is **empty** — no browser origin is allowed to call the API cross-origin until you
+set it. Native clients (the Android app, curl) send no `Origin` header and are unaffected.
+For local web development with the Vite dev server, set e.g.
+`CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173` in `.env` (or in the
+environment before starting the backend).
+
 ## Security design decisions
 
 Crypto/key-architecture decisions that resolve ambiguities left open in `SPEC-BASE.md` are

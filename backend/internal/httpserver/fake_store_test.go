@@ -87,6 +87,9 @@ func (f *fakeAuthStore) UpsertDevice(_ context.Context, userID int64, deviceIden
 	now := time.Now()
 	if id, ok := f.devices[key]; ok {
 		d := f.devicesByID[id]
+		if d.RevokedAt != nil {
+			return 0, store.ErrDeviceRevoked
+		}
 		d.DeviceName = deviceName
 		d.LastSeenAt = now
 		f.devicesByID[id] = d

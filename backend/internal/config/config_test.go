@@ -109,6 +109,33 @@ func TestLoad_Argon2MaxConcurrentValidation(t *testing.T) {
 	}
 }
 
+func TestLoad_DefaultCORSAllowedOriginsEmpty(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load returned unexpected error: %v", err)
+	}
+	if len(cfg.CORSAllowedOrigins) != 0 {
+		t.Fatalf("expected empty default CORS allowlist (fail closed), got %v", cfg.CORSAllowedOrigins)
+	}
+}
+
+func TestLoad_CustomCORSAllowedOrigins(t *testing.T) {
+	t.Setenv("CORS_ALLOWED_ORIGINS", "http://localhost:5173, http://127.0.0.1:5173")
+
+	cfg, err := Load(nil)
+	if err != nil {
+		t.Fatalf("Load returned unexpected error: %v", err)
+	}
+	if len(cfg.CORSAllowedOrigins) != 2 {
+		t.Fatalf("expected 2 CORS origins, got %v", cfg.CORSAllowedOrigins)
+	}
+	if cfg.CORSAllowedOrigins[0] != "http://localhost:5173" || cfg.CORSAllowedOrigins[1] != "http://127.0.0.1:5173" {
+		t.Fatalf("unexpected CORS origins: %v", cfg.CORSAllowedOrigins)
+	}
+}
+
 func TestLoad_Argon2AcquireTimeoutValidation(t *testing.T) {
 	t.Run("valid positive", func(t *testing.T) {
 		t.Setenv("ARGON2_ACQUIRE_TIMEOUT_MS", "250")

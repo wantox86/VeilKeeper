@@ -315,6 +315,10 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	deviceID, err := d.store.UpsertDevice(r.Context(), user.ID, strings.TrimSpace(req.DeviceIdentifier), strings.TrimSpace(req.DeviceName))
 	if err != nil {
+		if errors.Is(err, store.ErrDeviceRevoked) {
+			writeError(w, http.StatusForbidden, "device_revoked", "this device has been revoked")
+			return
+		}
 		d.logger.Error("login: upsert device failed", "error", err.Error())
 		writeInternalError(w)
 		return

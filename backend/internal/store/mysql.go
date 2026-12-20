@@ -82,20 +82,28 @@ func (s *MySQLStore) UpsertDevice(ctx context.Context, userID int64, deviceIdent
 		deviceIdentifier = "unknown"
 	}
 
+	// Only refresh an existing row while it is still active; a revoked row
+	// keeps its device_name/last_seen_at untouched and is rejected below.
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO devices (user_id, device_identifier, device_name, last_seen_at)
 		VALUES (?, ?, ?, NOW())
-		ON DUPLICATE KEY UPDATE device_name = VALUES(device_name), last_seen_at = NOW()`,
+		ON DUPLICATE KEY UPDATE
+			device_name = IF(revoked_at IS NULL, VALUES(device_name), device_name),
+			last_seen_at = IF(revoked_at IS NULL, NOW(), last_seen_at)`,
 		userID, deviceIdentifier, nullableString(deviceName))
 	if err != nil {
 		return 0, fmt.Errorf("store: upsert device: %w", err)
 	}
 
 	var id int64
+	var revokedAt sql.NullTime
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id FROM devices WHERE user_id = ? AND device_identifier = ?`, userID, deviceIdentifier)
-	if err := row.Scan(&id); err != nil {
+		SELECT id, revoked_at FROM devices WHERE user_id = ? AND device_identifier = ?`, userID, deviceIdentifier)
+	if err := row.Scan(&id, &revokedAt); err != nil {
 		return 0, fmt.Errorf("store: read device id: %w", err)
+	}
+	if revokedAt.Valid {
+		return 0, ErrDeviceRevoked
 	}
 	return id, nil
 }
