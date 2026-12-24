@@ -18,16 +18,17 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
-		if isAuthEndpoint(r.URL.Path) {
+		if isAPIEndpoint(r.URL.Path) {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// isAuthEndpoint reports whether path is under /api/v1/auth (prelogin,
-// register, login, logout). Auth responses must never be cached by browsers
-// or intermediaries, hence Cache-Control: no-store.
-func isAuthEndpoint(path string) bool {
-	return path == "/api/v1/auth" || strings.HasPrefix(path, "/api/v1/auth/")
+// isAPIEndpoint reports whether path is under /api/v1. API responses carry
+// session tokens, wrapped keys and vault ciphertext/metadata, so none of them
+// (errors and preflights included) may be cached by browsers or
+// intermediaries, hence Cache-Control: no-store.
+func isAPIEndpoint(path string) bool {
+	return path == "/api/v1" || strings.HasPrefix(path, "/api/v1/")
 }

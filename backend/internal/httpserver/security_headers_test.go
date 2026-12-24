@@ -33,8 +33,8 @@ func TestSecurityHeadersMiddleware_SuccessResponse(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 	assertSecurityHeaders(t, rec)
-	if got := rec.Header().Get("Cache-Control"); got != "" {
-		t.Errorf("non-auth endpoint must not get Cache-Control: no-store, got %q", got)
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("API endpoint must get Cache-Control: no-store, got %q", got)
 	}
 }
 
@@ -112,5 +112,55 @@ func TestNewMux_SecurityHeadersOnSuccessAndError(t *testing.T) {
 	assertSecurityHeaders(t, loginRec)
 	if got := loginRec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("auth error must get Cache-Control: no-store, got %q", got)
+	}
+}
+
+// VK-3: every /api/v1/* response, success or error, preflight included, must
+// carry Cache-Control: no-store; non-API routes must not.
+func TestSecurityHeaders_NoStoreOnAllAPIRoutes(t *testing.T) {
+	deps, fs := testDeps()
+	const origin = "https://app.example.com"
+	mux := NewMux(fakePinger{}, fs, discardLogger(), deps.cfg, t.TempDir(), []string{origin})
+
+	cases := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/vault/items"},
+		{http.MethodGet, "/api/v1/vault/items/1"},
+		{http.MethodPost, "/api/v1/vault/items"},
+		{http.MethodGet, "/api/v1/categories"},
+		{http.MethodGet, "/api/v1/devices"},
+		{http.MethodDelete, "/api/v1/devices/1"},
+		{http.MethodPost, "/api/v1/vault/items/1/attachments"},
+		{http.MethodGet, "/api/v1/vault/items/1/attachments/1"},
+		{http.MethodPost, "/api/v1/auth/login"},
+		{http.MethodGet, "/api/v1/does-not-exist"},
+		{http.MethodPatch, "/api/v1/categories"},
+		{http.MethodOptions, "/api/v1/vault/items"},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(c.method, c.path, http.NoBody)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s %s (status %d): Cache-Control = %q, want no-store", c.method, c.path, rec.Code, got)
+		}
+	}
+
+	// Successful authenticated response.
+	token := loginAndGetToken(t, deps, "nostore@example.com")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/vault/items", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("vault list: status %d, Cache-Control %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+
+	for _, path := range []string{"/health", "/ready", "/api/v10/x"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		if got := rec.Header().Get("Cache-Control"); got != "" {
+			t.Errorf("%s: unexpected Cache-Control %q", path, got)
+		}
 	}
 }

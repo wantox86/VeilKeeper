@@ -285,8 +285,7 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeInternalError(w)
 			return
 		}
-		d.lockout.RecordFailure(email)
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or auth key")
+		d.rejectCredentials(w, email)
 		return
 	}
 	if err != nil {
@@ -306,23 +305,26 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		d.lockout.RecordFailure(email)
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or auth key")
+		d.rejectCredentials(w, email)
 		return
 	}
-
-	d.lockout.Reset(email)
 
 	deviceID, err := d.store.UpsertDevice(r.Context(), user.ID, strings.TrimSpace(req.DeviceIdentifier), strings.TrimSpace(req.DeviceName))
 	if err != nil {
 		if errors.Is(err, store.ErrDeviceRevoked) {
-			writeError(w, http.StatusForbidden, "device_revoked", "this device has been revoked")
+			// VK-3: must look and behave exactly like a wrong credential
+			// (response and lockout accounting), so the reason isn't leaked.
+			d.rejectCredentials(w, email)
 			return
 		}
 		d.logger.Error("login: upsert device failed", "error", err.Error())
 		writeInternalError(w)
 		return
 	}
+
+	// Only clear failure history once the login is actually accepted: resetting
+	// before the revoked-device check would make lockout behaviour differ.
+	d.lockout.Reset(email)
 
 	token, tokenHash, err := auth.NewSessionToken()
 	if err != nil {
@@ -346,6 +348,13 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 		KDFParams:    user.KDFParams,
 		KDFVersion:   user.KDFVersion,
 	})
+}
+
+// rejectCredentials records a failed attempt for email and writes the single
+// generic login failure response shared by every rejection reason.
+func (d *authDeps) rejectCredentials(w http.ResponseWriter, email string) {
+	d.lockout.RecordFailure(email)
+	writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or auth key")
 }
 
 // handleLogout implements POST /api/v1/auth/logout. Idempotent: revoking an
