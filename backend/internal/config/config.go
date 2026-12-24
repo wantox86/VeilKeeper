@@ -54,7 +54,9 @@ type Config struct {
 	// CORSAllowedOrigins is an explicit allowlist of browser origins allowed
 	// to make cross-origin requests (e.g. the Web client dev server, and
 	// eventually its Sprint 8 internal/LAN deployment origin). Deliberately
-	// never a wildcard, since this is a zero-knowledge auth backend -- see
+	// never a wildcard, since this is a zero-knowledge auth backend, and
+	// deliberately EMPTY by default (fail closed: no browser origin allowed
+	// until CORS_ALLOWED_ORIGINS is set explicitly) -- see
 	// CORS_ALLOWED_ORIGINS in .env.example and httpserver/cors.go. Requests
 	// with no Origin header at all (e.g. the Android app's native HTTP
 	// client) are unaffected regardless of this list's contents.
@@ -170,7 +172,7 @@ func Load(logger *slog.Logger) (Config, error) {
 			InviteCodes:                parseCommaListStrict(os.Getenv("INVITE_CODES")),
 		},
 		AttachmentsDir:     getEnv("ATTACHMENTS_DIR", "/data/attachments"),
-		CORSAllowedOrigins: getEnvList("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5173", "http://127.0.0.1:5173"}),
+		CORSAllowedOrigins: parseCommaListStrict(os.Getenv("CORS_ALLOWED_ORIGINS")),
 	}, nil
 }
 
@@ -252,8 +254,10 @@ func getEnvList(key string, fallback []string) []string {
 
 // parseCommaListStrict is like getEnvList but with no fallback: an
 // unset/empty value returns an empty (nil) slice rather than substituting a
-// default. Used only for INVITE_CODES, where "nothing configured" must mean
-// "registration is closed," not "fall back to some default list."
+// default. Used for INVITE_CODES (nothing configured means registration is
+// closed) and CORS_ALLOWED_ORIGINS (nothing configured means no browser
+// origin is allowed) -- both must fail closed, never fall back to some
+// permissive default list.
 func parseCommaListStrict(v string) []string {
 	if v == "" {
 		return nil

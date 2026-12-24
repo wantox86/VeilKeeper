@@ -2,8 +2,10 @@ package httpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
 )
 
@@ -226,5 +228,139 @@ func TestListDevices_NoAuth_ReturnsUnauthorized(t *testing.T) {
 	rec := doJSON(t, authedHandler(fs, vDeps.handleListDevices), http.MethodGet, "/api/v1/devices", nil, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without a bearer token, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Revoked-device attempts must feed the account lockout exactly like wrong
+// credentials, otherwise the point at which 429 appears reveals that the
+// submitted password was correct.
+func TestLogin_RevokedDeviceLockoutMatchesWrongCredential(t *testing.T) {
+	statuses := func(t *testing.T, revoked bool) []int {
+		deps, fs := testDeps()
+		email := "lockout-parity@example.com"
+		registerTestUser(t, deps, email)
+		req := loginRequest{Email: email, AuthKey: rawAuthKeyB64(), DeviceIdentifier: "device-x"}
+
+		if rec := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", req, nil); rec.Code != http.StatusOK {
+			t.Fatalf("initial login: expected 200, got %d", rec.Code)
+		}
+		if revoked {
+			user, err := fs.GetUserByEmail(context.Background(), email)
+			if err != nil {
+				t.Fatalf("GetUserByEmail: %v", err)
+			}
+			devices, err := fs.ListDevices(context.Background(), user.ID)
+			if err != nil || len(devices) != 1 {
+				t.Fatalf("ListDevices: %v %+v", err, devices)
+			}
+			if err := fs.RevokeDeviceAndSessions(context.Background(), user.ID, devices[0].ID); err != nil {
+				t.Fatalf("RevokeDeviceAndSessions: %v", err)
+			}
+		} else {
+			req.AuthKey = base64.StdEncoding.EncodeToString([]byte("definitely-not-the-auth-key"))
+		}
+
+		var got []int
+		for i := 0; i < accountLockoutMaxFailures+1; i++ {
+			got = append(got, doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", req, nil).Code)
+		}
+		return got
+	}
+
+	wrong := statuses(t, false)
+	revoked := statuses(t, true)
+	if !reflect.DeepEqual(wrong, revoked) {
+		t.Fatalf("lockout behaviour differs: wrong credential %v, revoked device %v", wrong, revoked)
+	}
+	if last := revoked[len(revoked)-1]; last != http.StatusTooManyRequests {
+		t.Fatalf("expected lockout (429) after repeated revoked-device attempts, got %v", revoked)
+	}
+}
+
+// --- revoked device login ----------------------------------------------------
+
+func TestLogin_RevokedDeviceRejected(t *testing.T) {
+	deps, fs := testDeps()
+	email := "revoked-device@example.com"
+	registerTestUser(t, deps, email)
+	authKey := base64.StdEncoding.EncodeToString(rawAuthKey())
+
+	// First login registers device-x.
+	first := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+		Email:            email,
+		AuthKey:          authKey,
+		DeviceIdentifier: "device-x",
+		DeviceName:       "Laptop",
+	}, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("initial login: expected 200, got %d: %s", first.Code, first.Body.String())
+	}
+
+	// Revoke device-x for this user.
+	user, err := fs.GetUserByEmail(context.Background(), email)
+	if err != nil {
+		t.Fatalf("GetUserByEmail: %v", err)
+	}
+	devices, err := fs.ListDevices(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	if len(devices) != 1 || devices[0].DeviceIdentifier != "device-x" {
+		t.Fatalf("expected device-x to exist, got %+v", devices)
+	}
+	if err := fs.RevokeDeviceAndSessions(context.Background(), user.ID, devices[0].ID); err != nil {
+		t.Fatalf("RevokeDeviceAndSessions: %v", err)
+	}
+
+	// Logging in again with the same revoked device_identifier must be rejected.
+	again := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+		Email:            email,
+		AuthKey:          authKey,
+		DeviceIdentifier: "device-x",
+		DeviceName:       "Laptop",
+	}, nil)
+	// VK-3: indistinguishable from a wrong credential (status, headers, body).
+	wrong := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+		Email:            email,
+		AuthKey:          base64.StdEncoding.EncodeToString([]byte("definitely-not-the-auth-key")),
+		DeviceIdentifier: "device-x",
+		DeviceName:       "Laptop",
+	}, nil)
+	if wrong.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong credential: expected 401, got %d", wrong.Code)
+	}
+	if again.Code != wrong.Code {
+		t.Fatalf("revoked device status %d differs from wrong credential %d", again.Code, wrong.Code)
+	}
+	if again.Body.String() != wrong.Body.String() {
+		t.Fatalf("revoked device body %q differs from wrong credential %q", again.Body.String(), wrong.Body.String())
+	}
+	if !reflect.DeepEqual(again.Header(), wrong.Header()) {
+		t.Fatalf("revoked device headers %v differ from wrong credential %v", again.Header(), wrong.Header())
+	}
+	if n := len(fs.sessions); n != 1 {
+		t.Fatalf("expected no new session for revoked device, got %d sessions", n)
+	}
+
+	// The revoked device must stay revoked (not silently reactivated).
+	devices, err = fs.ListDevices(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("ListDevices after rejected login: %v", err)
+	}
+	if len(devices) != 1 || devices[0].RevokedAt == nil {
+		t.Fatalf("expected device-x to remain revoked, got %+v", devices)
+	}
+
+	// A different, active device still logs in fine (and can log in repeatedly).
+	for i := 0; i < 2; i++ {
+		other := doJSON(t, deps.handleLogin, http.MethodPost, "/api/v1/auth/login", loginRequest{
+			Email:            email,
+			AuthKey:          authKey,
+			DeviceIdentifier: "device-y",
+			DeviceName:       "Phone",
+		}, nil)
+		if other.Code != http.StatusOK {
+			t.Fatalf("active device login %d: expected 200, got %d: %s", i+1, other.Code, other.Body.String())
+		}
 	}
 }

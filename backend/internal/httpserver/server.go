@@ -115,7 +115,7 @@ func NewMuxWithContext(ctx context.Context, pinger Pinger, st store.Store, logge
 	mux.HandleFunc("GET /api/v1/devices", withAuth(vDeps.handleListDevices))
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", withAuth(vDeps.handleRevokeDevice))
 
-	return corsMiddleware(corsAllowedOrigins, mux)
+	return securityHeadersMiddleware(corsMiddleware(corsAllowedOrigins, mux))
 }
 
 type statusResponse struct {

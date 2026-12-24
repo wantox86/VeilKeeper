@@ -19,6 +19,10 @@ import (
 var (
 	ErrNotFound      = errors.New("store: not found")
 	ErrAlreadyExists = errors.New("store: already exists")
+	// ErrDeviceRevoked is returned by UpsertDevice when the device_identifier
+	// matches a device row that the user already revoked. A revoked device
+	// must never be silently reactivated by a new login.
+	ErrDeviceRevoked = errors.New("store: device revoked")
 )
 
 // User is the persisted record for a registered account. AuthKeyHash and
@@ -53,8 +57,10 @@ type NewUser struct {
 // (created/refreshed by UpsertDevice at every login). RevokedAt is set by
 // RevokeDeviceAndSessions when the user explicitly revokes it from the
 // Devices & Sessions screen (see plan.md Phase 0-1) -- a revoked device
-// still has a row here (never deleted), it just can no longer authenticate
-// new requests once its sessions are also revoked.
+// still has a row here (never deleted), it can no longer authenticate new
+// requests once its sessions are also revoked, and UpsertDevice rejects
+// future logins from the same device_identifier with ErrDeviceRevoked
+// instead of silently reactivating it.
 type Device struct {
 	ID               int64
 	UserID           int64
@@ -98,7 +104,9 @@ type AuthStore interface {
 	// UpsertDevice creates or updates (last_seen_at) a device row for
 	// userID identified by deviceIdentifier, returning its ID. A device is
 	// scoped to a single user (SPEC-BASE.md Section 47, "User A cannot
-	// access ... User B devices").
+	// access ... User B devices"). If the matching device row was already
+	// revoked (revoked_at IS NOT NULL), it returns ErrDeviceRevoked and does
+	// not refresh or reactivate the row.
 	UpsertDevice(ctx context.Context, userID int64, deviceIdentifier, deviceName string) (int64, error)
 
 	// CreateSession persists a new session and returns its ID.
