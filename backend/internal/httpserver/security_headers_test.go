@@ -17,6 +17,10 @@ func assertSecurityHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
 	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 		t.Errorf("expected X-Frame-Options: DENY, got %q", got)
 	}
+	const csp = "default-src 'none'; frame-ancestors 'none'"
+	if got := rec.Header().Get("Content-Security-Policy"); got != csp {
+		t.Errorf("expected Content-Security-Policy: %s, got %q", csp, got)
+	}
 	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
 		t.Errorf("Strict-Transport-Security must not be set (TLS terminated by Cloudflare), got %q", got)
 	}
@@ -162,5 +166,44 @@ func TestSecurityHeaders_NoStoreOnAllAPIRoutes(t *testing.T) {
 		if got := rec.Header().Get("Cache-Control"); got != "" {
 			t.Errorf("%s: unexpected Cache-Control %q", path, got)
 		}
+	}
+}
+
+// VK-3 item 2: the full header set, checked by value through the real mux on a
+// success, a 401, a 404 and a CORS preflight.
+func TestSecurityHeaders_ValuesByResponseKind(t *testing.T) {
+	deps, fs := testDeps()
+	const origin = "https://app.example.com"
+	mux := NewMux(fakePinger{}, fs, discardLogger(), deps.cfg, t.TempDir(), []string{origin})
+	token := loginAndGetToken(t, deps, "headers@example.com")
+
+	cases := []struct {
+		name, method, path, token string
+		status                    int
+	}{
+		{"success", http.MethodGet, "/api/v1/vault/items", token, http.StatusOK},
+		{"unauthorized", http.MethodGet, "/api/v1/vault/items", "", http.StatusUnauthorized},
+		{"resource not found", http.MethodGet, "/api/v1/vault/items/999", token, http.StatusNotFound},
+		{"route not found", http.MethodGet, "/api/v1/does-not-exist", "", http.StatusNotFound},
+		{"preflight", http.MethodOptions, "/api/v1/vault/items", "", http.StatusNoContent},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(c.method, c.path, http.NoBody)
+			req.Header.Set("Origin", origin)
+			if c.token != "" {
+				req.Header.Set("Authorization", "Bearer "+c.token)
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+
+			if rec.Code != c.status {
+				t.Fatalf("expected %d, got %d", c.status, rec.Code)
+			}
+			assertSecurityHeaders(t, rec)
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("expected Cache-Control: no-store, got %q", got)
+			}
+		})
 	}
 }
